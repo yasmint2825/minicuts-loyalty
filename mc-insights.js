@@ -91,15 +91,54 @@
   I.firstSeen = function (visits) {
     const f = {}; visits.forEach(v => { if (!v.customer_id || v.type === 'expired') return; const d = MC.ymd(new Date(v.created_at)); if (!f[v.customer_id] || d < f[v.customer_id]) f[v.customer_id] = d; }); return f;
   };
-  /* by acquisition source: distinct new vs returning children in [from,to] */
-  I.sources = function (rows, custMap, first, from, to) {
-    const out = {};
+  /* Below this many children in a row, a percentage is noise rather than a finding.
+     Rows under it are still shown — hiding data invites "where did my area go?" — but
+     marked, so nobody reads a 50% swing across four children as a trend. */
+  I.MIN_CELL = 10;
+
+  /**
+   * Distinct new vs returning children in [from,to], grouped by whatever `pick` returns.
+   * "New" = first-ever visit (from the visits log) falls inside the window, so a child
+   * who first came in 2024 is returning however long they have been away.
+   * A child is counted once per group, so the columns are children and not visits.
+   * pick(queueRow, customerRecord, now) -> the group's name; blank becomes opts.blank.
+   */
+  I.segment = function (rows, custMap, first, from, to, pick, opts) {
+    const o = opts || {}, now = o.now || new Date(), out = {};
     rows.forEach(r => {
-      const c = custMap[r.customer_id] || {}, src = r.heard_via || c.heard_via || 'Unknown', id = r.customer_id || r.mobile || r.id;
-      const o = out[src] = out[src] || { key: src, nu: new Set(), re: new Set(), visits: 0, rev: 0 };
-      const f = first[r.customer_id], isNew = f && f >= from && f <= to; (isNew ? o.nu : o.re).add(id); o.visits++; o.rev += num(r.service_value);
+      const c = custMap[r.customer_id] || {};
+      const key = String(pick(r, c, now) == null ? '' : pick(r, c, now)).trim() || (o.blank || 'Not given');
+      const id = r.customer_id || r.mobile || r.id;
+      const g = out[key] = out[key] || { key: key, nu: new Set(), re: new Set(), visits: 0, rev: 0 };
+      const f = first[r.customer_id], isNew = f && f >= from && f <= to;
+      (isNew ? g.nu : g.re).add(id); g.visits++; g.rev += num(r.service_value);
     });
-    return Object.values(out).map(o => ({ key: o.key, newKids: o.nu.size, retKids: o.re.size, visits: o.visits, rev: o.rev })).sort((a, b) => (b.newKids + b.retKids) - (a.newKids + a.retKids));
+    const min = o.min == null ? I.MIN_CELL : o.min;
+    const list = Object.values(out).map(g => ({
+      key: g.key, newKids: g.nu.size, retKids: g.re.size, kids: g.nu.size + g.re.size,
+      visits: g.visits, rev: g.rev, thin: (g.nu.size + g.re.size) < min,
+    }));
+    return o.sort === 'key' ? list.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+      : list.sort((a, b) => b.kids - a.kids || b.visits - a.visits);
+  };
+
+  /* What the Acquisition tab can group by. Every one of these is already in memory:
+     the queue rows carry service, stylist and date, and the customer records carry
+     location, how they heard of us, gender and date of birth. Nothing extra is fetched. */
+  I.DIMS = [
+    ['source', 'Source', (r, c) => r.heard_via || c.heard_via, { blank: 'Not recorded' }],
+    ['location', 'Area', (r, c) => c.location || r.location, { blank: 'Not given' }],
+    ['service', 'Service', (r) => r.service, { blank: 'Not recorded' }],
+    ['stylist', 'Stylist', (r) => r.stylist, { blank: 'Unassigned' }],
+    ['age', 'Age', (r, c, now) => I.ageBand(c.dob, now), { blank: 'No date of birth' }],
+    ['gender', 'Boy / girl', (r, c) => c.gender, { blank: 'Not recorded' }],
+    ['month', 'Month', (r) => I.monthKey(r.checkin_date), { sort: 'key', min: 0 }],
+  ];
+  I.dim = k => I.DIMS.find(d => d[0] === k) || I.DIMS[0];
+
+  /* by acquisition source — the original shape, kept so existing callers and tests hold */
+  I.sources = function (rows, custMap, first, from, to) {
+    return I.segment(rows, custMap, first, from, to, (r, c) => r.heard_via || c.heard_via, { blank: 'Unknown', min: 0 });
   };
   I.games = function (sessions) {
     const by = I.countBy(sessions, s => s.game_type), pts = {}, players = {}; let total = 0;
@@ -163,6 +202,8 @@
   @media (max-width:600px){.in-card{padding:14px;}.in-tbl th,.in-tbl td{padding:7px 4px;font-size:11.5px;}.in-tbl th{font-size:9.5px;}.in-tbl .hm{display:none;}.in-tbl .pc{display:block;font-size:10px;}.in-tbl th{letter-spacing:0;font-size:9px;}.in-tbl th,.in-tbl td{padding:7px 3px;}.in-hr b:nth-of-type(even){visibility:hidden;}.in-card{overflow:hidden;}}
   .in-empty{color:var(--muted);font-size:12.5px;padding:10px 0;}
   .in-tbl{width:100%;table-layout:auto;border-collapse:collapse;font-size:12.5px;}.in-tbl th{white-space:nowrap;text-align:left;color:var(--muted);font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;padding:6px 8px;border-bottom:1px solid var(--border);}.in-tbl .pc{color:var(--muted);font-size:11px;font-weight:700;}.in-tbl td:not(:first-child){white-space:nowrap;}.in-tbl th:not(:first-child),.in-tbl td:not(:first-child){text-align:right;}.in-tbl td:first-child{overflow-wrap:break-word;word-break:normal;}.in-tbl tbody tr:last-child td{border-bottom:none;}.in-tbl td{padding:8px;border-bottom:1px solid #F1F5F9;}
+  .in-tbl tr.thin td{color:#94A3B8;}.in-tbl tr.thin td b{font-weight:600;}
+  .in-thin{display:inline-block;font:700 9px/1 var(--fh);color:#94A3B8;border:1px solid #E2E8F0;border-radius:4px;padding:2px 4px;margin-left:5px;vertical-align:middle;text-transform:uppercase;letter-spacing:.04em;}
   .in-lock{background:#FFFBEB;border:1px solid #FDE68A;border-radius:12px;padding:9px 12px;font-size:12.5px;color:#92400E;display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px;}
   .in-note{font-size:11.5px;color:var(--muted);margin-top:10px;line-height:1.5;}`;
 
@@ -181,7 +222,7 @@
   /* done visits in the range, minus visits whose bill was voided and not re-issued (same "served" rule as History and the queue strip) */
   const loadRows = (from, to) => cached('q' + from + to, 120000, async () => {
     const [rows, vd] = await Promise.all([
-      MC.sbAll('queue', 'select=id,customer_id,mobile,checkin_date,checkin_time,created_at,called_at,done_at,service,stylist,service_value,heard_via,status,invoice_id&status=eq.done&checkin_date=gte.' + from + '&checkin_date=lte.' + to),
+      MC.sbAll('queue', 'select=id,customer_id,mobile,checkin_date,checkin_time,created_at,called_at,done_at,service,stylist,service_value,heard_via,location,status,invoice_id&status=eq.done&checkin_date=gte.' + from + '&checkin_date=lte.' + to),
       MC.sbAll('invoices', 'select=queue_id&status=eq.void&checkin_date=gte.' + from + '&checkin_date=lte.' + to).catch(() => [])]);
     const voided = new Set(vd.map(v => v.queue_id).filter(Boolean));
     return rows.filter(r => !(voided.has(r.id) && !r.invoice_id && !(num(r.service_value) > 0)));   // voided and still no amount = not served
@@ -298,15 +339,40 @@
   };
 
   I.tab_acq = async function (out) {
-    const S = I.st, [{ cust, visits }, rows] = await Promise.all([loadAll(), loadRows(S.from, S.to)]), map = {}; cust.forEach(c => { map[c.id] = c; });
-    const src = I.sources(rows, map, I.firstSeen(visits), S.from, S.to), unlocked = money(), months = I.monthsBetween(S.from, S.to, 12), by = {};
+    const S = I.st; if (!S.dim) S.dim = 'source';
+    const [{ cust, visits }, rows] = await Promise.all([loadAll(), loadRows(S.from, S.to)]), map = {}; cust.forEach(c => { map[c.id] = c; });
+    const D = I.dim(S.dim), dOpt = D[3] || {}, blank = dOpt.blank || 'Not given';
+    const seg = I.segment(rows, map, I.firstSeen(visits), S.from, S.to, D[2], dOpt);
+    const label = k => (S.dim === 'month' && /^\d{4}-\d{2}$/.test(k) ? I.monthLabel(k) : k);
+    const kids = new Set(rows.map(r => r.customer_id || r.mobile || r.id)).size;
+    const miss = seg.find(x => x.key === blank), thin = seg.filter(x => x.thin && x.key !== blank).length;
+    const sN = seg.reduce((a, x) => a + x.newKids, 0), sR = seg.reduce((a, x) => a + x.retKids, 0), sV = seg.reduce((a, x) => a + x.visits, 0);
+    const p = (n, t) => (t ? Math.round(n / t * 100) + '%' : '—');
+    const picker = '<div class="in-seg" id="in-dim" style="margin-bottom:12px;">' +
+      I.DIMS.map(x => '<button data-d="' + x[0] + '" class="' + (S.dim === x[0] ? 'on' : '') + '">' + x[1] + '</button>').join('') + '</div>';
+    const foot = [
+      'New = first-ever visit falls in the period, so a child who first came last year counts as returning.',
+      miss ? '<b>' + miss.kids + ' of ' + kids + '</b> children (' + p(miss.kids, kids) + ') have no ' + D[1].toLowerCase() + ' recorded — shown as “' + e(blank) + '”, not hidden.' : '',
+      thin ? thin + ' row' + (thin > 1 ? 's' : '') + ' marked <span class="in-thin">thin</span> have fewer than ' + I.MIN_CELL + ' children: read the counts, not the percentages.' : '',
+    ].filter(Boolean).join(' ');
+    const table = seg.length
+      ? '<div><table class="in-tbl"><thead><tr><th>' + e(D[1]) + '</th><th>New kids</th><th>Returning</th><th>Visits</th>' + (money() ? '<th>Revenue</th>' : '') + '</tr></thead><tbody>' +
+        seg.map(s => '<tr' + (s.thin ? ' class="thin"' : '') + '><td><b>' + e(label(s.key)) + '</b>' + (s.thin ? ' <span class="in-thin">thin</span>' : '') + '</td>' +
+          '<td>' + s.newKids + ' <span class="pc">' + p(s.newKids, sN) + '</span></td>' +
+          '<td>' + s.retKids + ' <span class="pc">' + p(s.retKids, sR) + '</span></td>' +
+          '<td>' + s.visits + ' <span class="pc">' + p(s.visits, sV) + '</span></td>' +
+          (money() ? '<td>' + MC.r2(s.rev).toFixed(0) + '</td>' : '') + '</tr>').join('') + '</tbody></table></div>'
+      : '<div class="in-empty">No visits in this period.</div>';
+    const src = seg, unlocked = money(), months = I.monthsBetween(S.from, S.to, 12), by = {};
     cust.forEach(c => { const d = c.created_at ? MC.ymd(new Date(c.created_at)) : '', k = I.monthKey(c.created_at), s = c.heard_via || 'Unknown'; if (d >= S.from && d <= S.to && months.includes(k)) { by[s] = by[s] || {}; by[s][k] = (by[s][k] || 0) + 1; } });
-    const tN = src.reduce((a, x) => a + x.newKids, 0), tR = src.reduce((a, x) => a + x.retKids, 0), tV = src.reduce((a, x) => a + x.visits, 0), pc = (n, t) => t ? Math.round(n / t * 100) + '%' : '—';
-    out.innerHTML = (unlocked ? '' : '<div class="in-lock">🔒 Revenue per source is hidden.<button class="btn btn-sm btn-ghost" id="in-unlock">Show revenue</button></div>') + '<div class="in-grid">' +
-      card('Who came in this period', src.length ? '<div><table class="in-tbl"><thead><tr><th>Source</th><th>New kids</th><th>Returning</th><th>Visits</th>' + (unlocked ? '<th>Revenue</th>' : '') + '</tr></thead><tbody>' + src.map(s => '<tr><td><b>' + e(s.key) + '</b></td><td>' + s.newKids + ' <span class="pc">' + pc(s.newKids, tN) + '</span></td><td>' + s.retKids + ' <span class="pc">' + pc(s.retKids, tR) + '</span></td><td>' + s.visits + ' <span class="pc">' + pc(s.visits, tV) + '</span></td>' + (unlocked ? '<td>' + MC.r2(s.rev).toFixed(0) + '</td>' : '') + '</tr>').join('') + '</tbody></table></div>' : '<div class="in-empty">No visits in this period.</div>', 'New = first-ever visit falls in the period. Grey % = share of that column.', true) +
-      card('Visits by source', bars(src.map(x => [x.key, x.visits]), { pct: true })) +
-      card('New registrations by source', Object.keys(by).length ? '<div><table class="in-tbl"><thead><tr><th>Source</th>' + months.map((k, i) => '<th' + (i < months.length - 3 ? ' class="hm"' : '') + '>' + I.monthLabel(k) + '</th>').join('') + '</tr></thead><tbody>' + Object.keys(by).sort().map(s => '<tr><td><b>' + e(s) + '</b></td>' + months.map((k, i) => '<td' + (i < months.length - 3 ? ' class="hm"' : '') + '>' + (by[s][k] || '–') + '</td>').join('') + '</tr>').join('') + '</tbody></table></div>' : '<div class="in-empty">No registrations in this period.</div>', 'Children registered in this period, by month (up to 12 months). “Unknown” = source not recorded — worth fixing at the front desk.') + '</div>' +
+    out.innerHTML = (unlocked ? '' : '<div class="in-lock">\U0001F512 Revenue per row is hidden.<button class="btn btn-sm btn-ghost" id="in-unlock">Show revenue</button></div>') + picker + '<div class="in-grid">' +
+      card('New vs returning by ' + D[1].toLowerCase(), table, foot, true) +
+      card('Visits by ' + D[1].toLowerCase(), bars(seg.map(x => [label(x.key), x.visits]), { pct: true })) +
+      (S.dim === 'source'
+        ? card('New registrations by source', Object.keys(by).length ? '<div><table class="in-tbl"><thead><tr><th>Source</th>' + months.map((k, i) => '<th' + (i < months.length - 3 ? ' class="hm"' : '') + '>' + I.monthLabel(k) + '</th>').join('') + '</tr></thead><tbody>' + Object.keys(by).sort().map(s => '<tr><td><b>' + e(s) + '</b></td>' + months.map((k, i) => '<td' + (i < months.length - 3 ? ' class="hm"' : '') + '>' + (by[s][k] || '–') + '</td>').join('') + '</tr>').join('') + '</tbody></table></div>' : '<div class="in-empty">No registrations in this period.</div>', 'Children registered in this period, by month (up to 12 months). “Unknown” = source not recorded — worth fixing at the front desk.')
+        : '') + '</div>' +
       '<div class="in-note">Revenue by day, stylist and service, and the VAT report, are in Reports. Importing old Excel history stays in the Loyalty app.</div>';
+    out.querySelectorAll('#in-dim [data-d]').forEach(b => b.onclick = () => { I.st.dim = b.dataset.d; I.init(); });
     const u = out.querySelector('#in-unlock'); if (u) u.onclick = () => I.askPin(() => I.init());
   };
 
