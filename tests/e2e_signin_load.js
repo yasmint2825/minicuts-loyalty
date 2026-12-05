@@ -1,7 +1,7 @@
 // Run: node tests/e2e_signin_load.js — the staff app in signed-in mode (?chain=1) when the database answers ONLY
 // signed-in staff (the planned "signed-in only" lockdown): queue, stylists and billing must load right after sign-in,
 // and again when the page is reopened with a saved sign-in. Without sign-in the page keeps working as before.
-const { chromium } = require('playwright-core'); const path = require('path'); const ROOT = path.resolve(__dirname, '..');
+let chromium; try { ({ chromium } = require('playwright')); } catch (e) { ({ chromium } = require('playwright-core')); } const path = require('path'); const ROOT = path.resolve(__dirname, '..');
 const SALON = new Set(['appointments', 'customers', 'cycles', 'game_sessions', 'gift_vouchers', 'historical_transactions', 'invoices', 'kod_members', 'prizes_given', 'queue', 'referrals', 'salon_coupons', 'salon_services', 'salon_vat', 'staff', 'staff_attendance', 'staff_config', 'staff_documents', 'staff_leave_types', 'staff_leaves', 'staff_overtime', 'staff_roster', 'visits', 'whatsapp_messages']);
 const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process.exitCode = 1; };
 const b64 = o => Buffer.from(JSON.stringify(o)).toString('base64url');
@@ -16,7 +16,7 @@ const DATA = {
   branches: [{ id: 'b1', code: 'DSO', name: 'MiNiCUTS DSO', timezone: 'Asia/Dubai', currency: 'AED', active: true }],
 };
 async function run(signedInOnly, chain) {
-  const b = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium-1194/chrome-linux/chrome', args: ['--no-sandbox'] });
+  const b = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME, args: ['--no-sandbox'] } : { args: ['--no-sandbox'] });
   const ctx = await b.newContext({ viewport: { width: 1366, height: 768 }, timezoneId: 'Asia/Dubai' }); const pg = await ctx.newPage();
   const errs = []; pg.on('pageerror', e => errs.push(e.message)); pg.on('dialog', d => d.accept());
   await pg.route('**/*', route => {

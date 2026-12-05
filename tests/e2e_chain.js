@@ -1,12 +1,16 @@
 // Run: node tests/e2e_chain.js — SalonChain in practice mode (?demo=1&chain=1): logins, role-based menus, stock, purchase orders, approvals
-const { chromium } = require('playwright-core'); const path = require('path'); const fs = require('fs'); const ROOT = path.resolve(__dirname, '..');
+let chromium; try { ({ chromium } = require('playwright')); } catch (e) { ({ chromium } = require('playwright-core')); } const path = require('path'); const fs = require('fs'); const ROOT = path.resolve(__dirname, '..');
+// jspdf is stubbed into the page from disk: JSPDF=<path>, else from node_modules (npm i jspdf).
+function jspdfFile() { if (process.env.JSPDF) return process.env.JSPDF;
+  try { return require.resolve('jspdf/dist/jspdf.umd.min.js'); }
+  catch (e) { throw new Error('jspdf not found: set JSPDF=<path to jspdf.umd.min.js> or run `npm install jspdf`'); } }
 (async () => {
-  const b = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium-1194/chrome-linux/chrome', args: ['--no-sandbox'] });
+  const b = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME, args: ['--no-sandbox'] } : { args: ['--no-sandbox'] });
   const ctx = await b.newContext({ viewport: { width: 1366, height: 768 } }); const pg = await ctx.newPage();
   const errs = []; let leaked = 0; pg.on('pageerror', e => errs.push(e.message)); pg.on('dialog', d => d.accept());
   await pg.route('**/*', route => { const u = route.request().url();
     if (/supabase\.co/.test(u)) { leaked++; return route.abort(); }
-    if (/cdnjs.*jspdf/.test(u)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(process.env.JSPDF) });
+    if (/cdnjs.*jspdf/.test(u)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(jspdfFile()) });
     if (u.startsWith('file:')) return route.continue(); return route.fulfill({ status: 200, contentType: 'text/plain', body: '' }); });
   const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process.exitCode = 1; };
   const vis = sel => pg.evaluate(s => { const e = document.querySelector(s); return !!e && e.offsetParent !== null; }, sel);
@@ -25,7 +29,7 @@ const { chromium } = require('playwright-core'); const path = require('path'); c
   // e-mail link (reset / invite) lands with the session in the address bar
   const b64 = o => Buffer.from(JSON.stringify(o)).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
   const linkTok = b64({ alg: 'none' }) + '.' + b64({ email: 'owner@minicuts.demo', exp: Math.floor(Date.now() / 1000) + 3600 }) + '.x';
-  const p3 = await ctx.newPage(); await p3.route('**/*', r => { const u = r.request().url(); if (/cdnjs.*jspdf/.test(u)) return r.fulfill({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(process.env.JSPDF) }); return u.startsWith('file:') ? r.continue() : r.fulfill({ status: 200, body: '' }); });
+  const p3 = await ctx.newPage(); await p3.route('**/*', r => { const u = r.request().url(); if (/cdnjs.*jspdf/.test(u)) return r.fulfill({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(jspdfFile()) }); return u.startsWith('file:') ? r.continue() : r.fulfill({ status: 200, body: '' }); });
   await p3.goto('file://' + ROOT + '/minicuts-staff.html?demo=1&chain=1#access_token=' + linkTok + '&refresh_token=rt:owner@minicuts.demo&expires_in=3600&token_type=bearer&type=recovery');
   await p3.waitForSelector('#sp-ok'); ok(!/access_token/.test(await p3.evaluate(() => location.href)), 'token is removed from the address bar at once');
   await p3.fill('#sp1', 'short'); await p3.fill('#sp2', 'short'); await p3.click('#sp-ok'); ok(/at least 10/.test(await p3.innerText('#sp-m')), 'reset page refuses a short password');
