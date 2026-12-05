@@ -72,6 +72,19 @@
   const waNum = m => (typeof toWANum === 'function' ? toWANum(m) : String(m || '').replace(/\D/g, ''));
   const hasPhone = m => !!m && !String(m).startsWith('GUEST') && String(m).replace(/\D/g, '').length > 6;
   const stylistsOf = r => [r.stylist, r.stylist2].filter(Boolean).join(' & ');
+  /* Stylists for the per-line picker. STYLISTS is the staff app's configured list,
+     declared there with `let`, so it is a global lexical binding and NOT a property
+     of window - hence the typeof guard rather than window.STYLISTS. On a page that
+     does not define it the select is simply empty, leaving the line's stylist null
+     rather than breaking checkout.
+     The visit's own stylists are always included even when they are not in the
+     configured list, the same courtesy the staff app's _styOpts does with its "*". */
+  const styList = () => { try { return (typeof STYLISTS !== 'undefined' && Array.isArray(STYLISTS)) ? STYLISTS : []; } catch (e) { return []; } };
+  const styOptions = (sel, extras) => {
+    const names = [...new Set(styList().concat((extras || []).filter(Boolean)))];
+    return '<option value="">— Stylist —</option>' +
+      names.map(s => '<option value="' + MC.esc(s) + '"' + (sel === s ? ' selected' : '') + '>' + MC.esc(s) + '</option>').join('');
+  };
   /* SalonChain: with chain mode off MC.can() is always true, so nothing changes for today's salon */
   const can = p => !MC.can || MC.can(p);
 
@@ -141,13 +154,17 @@
       '<div style="font-family:var(--fh);font-size:19px;font-weight:800;color:var(--bd);">💳 Checkout <span style="font-size:10px;font-weight:600;color:var(--muted);">' + MC.esc(MC.version) + '</span></div>' +
       '<div style="font-size:13px;color:var(--muted);margin:2px 0 14px;">' + MC.esc(r.customer_name || 'Guest') + ' · Token ' + MC.pad(r.token_number || 0) + (stylistsOf(r) ? ' · ' + MC.esc(stylistsOf(r)) : '') + '</div>' +
       '<div style="display:grid;gap:12px;">' +
+        '<div id="mcc-lines" style="display:none;"></div>' +
         '<div>' + MC.lbl('Service') + '<div id="mcc-types" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;"></div>' +
           '<div style="position:relative;"><input id="mcc-svcname" class="fi" type="text" autocomplete="off" placeholder="Type to search the price list, e.g. haircut, colour…" value="' + MC.esc(chosen ? chosen.name : '') + '"/>' +
           '<div id="mcc-list" style="display:none;position:absolute;left:0;right:0;top:100%;margin-top:4px;z-index:5;background:#fff;border:1px solid var(--border);border-radius:10px;max-height:230px;overflow:auto;box-shadow:0 8px 24px rgba(0,0,0,.18);"></div></div></div>' +
         '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">' +
           '<div>' + MC.lbl('Price (' + S.currency + ') · from price list') + '<input id="mcc-price" class="fi" type="text" readonly tabindex="-1" value="' + MC.esc(chosen ? chosen.price : '') + '" placeholder="Pick a service" style="background:#F1F5F9;font-weight:800;color:var(--bd);"/></div>' +
-          '<div>' + MC.lbl('Tip (' + S.currency + ')') + '<input id="mcc-tip" class="fi" type="number" min="0" step="any" value="' + MC.esc(r.tip || '') + '" placeholder="0"/></div>' +
+          '<div>' + MC.lbl('Stylist for this service') + '<select id="mcc-sty" class="fi">' + styOptions(r.stylist, [r.stylist, r.stylist2]) + '</select></div>' +
         '</div>' +
+        '<div><button type="button" class="btn btn-ghost btn-sm" id="mcc-add" style="padding:7px 12px;">+ Add another service</button>' +
+          '<span style="font-size:11.5px;color:var(--muted);margin-left:8px;">for a second service, or a second stylist on the same visit</span></div>' +
+        '<div>' + MC.lbl('Tip (' + S.currency + ')') + '<input id="mcc-tip" class="fi" type="number" min="0" step="any" value="' + MC.esc(r.tip || '') + '" placeholder="0" style="max-width:160px;"/></div>' +
         '<div>' + MC.lbl('Discount') +
           (can('discount.apply') ? (
             '<div style="display:flex;gap:6px;margin-bottom:6px;">' +
@@ -177,8 +194,27 @@
     let pay = r.payment_type === 'Cash' || r.payment_type === 'Credit' ? r.payment_type : '';
     let discMode = 'pct'; // 'pct' or 'aed'
 
+    /* Lines already added with "+ Add another service". The service still being
+       picked is NOT in here - allItems() adds it - so a single-service checkout
+       behaves exactly as it always did and needs no extra click. */
+    const items = [];
+    const pickedItem = () => chosen ? { service: String(chosen.name).trim(), stylist: ($('mcc-sty') && $('mcc-sty').value) || null, listPrice: Number(chosen.price) || 0 } : null;
+    const allItems = () => { const p = pickedItem(); return p ? items.concat([p]) : items.slice(); };
+    const paintLines = () => {
+      const box = $('mcc-lines');
+      if (!items.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
+      box.style.display = 'block';
+      box.innerHTML = '<div style="border:1px solid #DBEAFE;border-radius:12px;overflow:hidden;">' +
+        items.map((it, i) => '<div style="display:flex;align-items:center;gap:8px;padding:8px 10px;' + (i ? 'border-top:1px solid #EFF6FF;' : '') + 'font-size:13px;">' +
+          '<div style="flex:1;min-width:0;"><div style="font-weight:700;color:var(--bd);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + MC.esc(it.service) + '</div>' +
+            '<div style="font-size:11px;color:var(--muted);">' + (it.stylist ? '✂ ' + MC.esc(it.stylist) : 'no stylist set') + '</div></div>' +
+          '<b style="white-space:nowrap;">' + MC.money(it.listPrice, S.currency) + '</b>' +
+          '<button type="button" class="btn btn-ghost btn-sm mcc-rm" data-i="' + i + '" title="Remove this service" style="padding:3px 8px;color:var(--err);">✕</button>' +
+        '</div>').join('') + '</div>';
+      box.querySelectorAll('.mcc-rm').forEach(b => b.addEventListener('click', () => { items.splice(+b.dataset.i, 1); paintLines(); paint(); }));
+    };
     const read = () => {
-      const listPrice = parseFloat($('mcc-price').value) || 0;
+      const listPrice = allItems().reduce((s, it) => s + (Number(it.listPrice) || 0), 0);
       const tip = parseFloat($('mcc-tip').value) || 0;
       if (discMode === 'aed') {
         const flat = parseFloat($('mcc-disc-aed-val').value) || 0;
@@ -190,7 +226,12 @@
     const line = (a, b, strong, color) => '<div style="display:flex;justify-content:space-between;' + (strong ? 'font-weight:800;font-size:15px;color:var(--bd);border-top:1px solid #DBEAFE;margin-top:6px;padding-top:6px;' : '') + (color ? 'color:' + color + ';' : '') + '"><span>' + a + '</span><span>' + b + '</span></div>';
     const paint = () => {
       const c = calc(), cur = S.currency;
-      let h = line('Price', MC.money(c.list, cur));
+      const its = allItems();
+      let h = '';
+      if (its.length > 1) {
+        its.forEach(it => h += line(MC.esc(it.service) + (it.stylist ? ' <span style="color:var(--muted);font-size:11px;">✂ ' + MC.esc(it.stylist) + '</span>' : ''), MC.money(it.listPrice, cur)));
+        h += line(its.length + ' services', MC.money(c.list, cur), false, 'var(--muted)');
+      } else h = line('Price', MC.money(c.list, cur));
       if (c.discountAmount) {
         const discLabel = discMode === 'aed' ? 'Discount (AED ' + MC.money(c.discountAmount, cur) + ' off)' : 'Discount (' + c.discountPct + '%)';
         h += line(discLabel, '− ' + MC.money(c.discountAmount, cur), false, 'var(--err)');
@@ -232,6 +273,21 @@
     $('mcc-svcname').addEventListener('blur', () => setTimeout(() => { $('mcc-list').style.display = 'none'; }, 120));
     paintTypes();
     $('mcc-tip').addEventListener('input', paint);
+    if ($('mcc-sty')) $('mcc-sty').addEventListener('change', paint);
+    $('mcc-add').addEventListener('click', () => {
+      const msg = $('mcc-msg');
+      const p = pickedItem();
+      if (!p) { msg.textContent = 'Pick the service from the price list before adding another.'; msg.style.display = 'block'; return; }
+      if (!(p.listPrice > 0)) { msg.textContent = 'This service has no price in Salon Setup — add it there first.'; msg.style.display = 'block'; return; }
+      msg.style.display = 'none';
+      items.push(p);
+      // The second line usually belongs to the visit's other stylist.
+      const used = items.map(x => x.stylist).filter(Boolean);
+      const next = [r.stylist, r.stylist2].filter(Boolean).find(s => !used.includes(s)) || '';
+      chosen = null; $('mcc-svcname').value = ''; $('mcc-price').value = '';
+      if ($('mcc-sty')) $('mcc-sty').value = next;
+      paintLines(); paint(); $('mcc-svcname').focus();
+    });
     ov.querySelectorAll('.mc-chip').forEach(b => b.addEventListener('click', () => { $('mcc-disc').value = b.dataset.p; paint(); }));
     ov.querySelectorAll('.mc-pay').forEach(b => b.addEventListener('click', () => { pay = b.dataset.v; paint(); }));
     /* Discount mode toggle */
@@ -257,14 +313,15 @@
       const msg = $('mcc-msg'); msg.style.display = 'none';
       const v = read();
       const fail = t => { msg.textContent = t; msg.style.display = 'block'; };
-      if (!chosen) return fail('Pick the service from the price list.');
-      if (!(Number(chosen.price) > 0)) return fail('This service has no price in Salon Setup — add it there first.');
+      const its = allItems();
+      if (!its.length) return fail('Pick the service from the price list.');
+      if (its.some(it => !(Number(it.listPrice) > 0))) return fail('This service has no price in Salon Setup — add it there first.');
       if (discMode === 'pct' && v.discountPct !== 0 && !S.discounts.includes(v.discountPct) && v.discountPct !== 100) return fail('Discount not allowed.');
-      if (discMode === 'aed' && (v.discountFlat < 0 || v.discountFlat > (parseFloat($('mcc-price').value) || 0))) return fail('AED discount must be between 0 and the service price.');
+      if (discMode === 'aed' && (v.discountFlat < 0 || v.discountFlat > v.listPrice)) return fail('AED discount must be between 0 and the service price.');
       if (!pay) return fail('Choose Cash or Card.');
       const btn = $('mcc-issue'); btn.disabled = true; btn.textContent = 'Issuing…';
       try {
-        const inv = await B.issue(r, { service: chosen.name.trim(), payment: pay, listPrice: Number(chosen.price), discountPct: v.discountPct, discountFlat: v.discountFlat, tip: v.tip });
+        const inv = await B.issue(r, { items: its, payment: pay, discountPct: v.discountPct, discountFlat: v.discountFlat, tip: v.tip });
         ov.close();
         B.showInvoice(inv, { fresh: true, onDone: opts.stampAfter });
       } catch (e) {
@@ -278,13 +335,30 @@
   /* ── ISSUE ────────────────────────────────────────────────────────────── */
   B.issue = async function (r, f) {
     const S = B.S;
-    const c = MC.calcInvoice({ listPrice: f.listPrice, discountPct: f.discountPct, discountFlat: f.discountFlat, tip: f.tip, taxRate: S.rate, basis: S.basis, taxRegistered: S.taxRegistered, country: S.country });
+    /* One service or several. An older caller passing service/listPrice still works:
+       it is simply a single line, taking the visit's stylist. */
+    const its = (f.items && f.items.length ? f.items : [{ service: f.service, stylist: r.stylist || null, listPrice: f.listPrice }])
+      .map(it => ({ service: String(it.service || '').trim(), stylist: it.stylist || null, listPrice: MC.r2(Number(it.listPrice) || 0) }));
+    const listTotal = MC.r2(its.reduce((s, it) => s + it.listPrice, 0));
+    /* invoices keeps its single `service` column, holding a summary, so the PDF,
+       the WhatsApp receipt, History, Sales, the tax register, mw-salon and the Zen
+       console all keep reading what they always read. invoice_items is the detail. */
+    const summary = its.map(it => it.service).join(' + ');
+    const c = MC.calcInvoice({ listPrice: listTotal, discountPct: f.discountPct, discountFlat: f.discountFlat, tip: f.tip, taxRate: S.rate, basis: S.basis, taxRegistered: S.taxRegistered, country: S.country });
+    /* Likewise the two stylist columns. The lines come first, because they say who
+       did what, but the visit's own stylists are then folded in rather than
+       replaced: a one-line checkout on a two-stylist visit must not quietly drop
+       the second name, which is what these columns have always carried. */
+    const everyone = [...new Set(its.map(it => it.stylist).filter(Boolean)
+      .concat([r.stylist, r.stylist2].filter(Boolean)))];
+    const sty1 = everyone[0] || null;
+    const sty2 = everyone[1] || null;
     const date = r.checkin_date || MC.today();
     const fy = MC.fyFor(MC.today(), S.country);
     const seller = { bname: S.bname, addr: S.addr, phone: S.phone, footer: S.footer, country: S.country, taxLabel: S.taxLabel };
     const base = {
       queue_id: r.id, customer_id: r.customer_id || null, customer_name: r.customer_name || null, mobile: hasPhone(r.mobile) ? r.mobile : null,
-      service: f.service, stylist: r.stylist || null, stylist2: r.stylist2 || null,
+      service: summary, stylist: sty1, stylist2: sty2,
       list_price: c.list, discount_pct: c.discountPct, discount_amount: c.discountAmount,
       base_amount: c.taxable, tax_rate: S.taxRegistered ? S.rate : 0, tax_amount: c.tax, cgst: c.cgst, sgst: c.sgst, igst: c.igst,
       payable_amount: c.payable, tip: c.tip, total_amount: c.grand, payment_type: f.payment, price_basis: S.basis,
@@ -306,8 +380,29 @@
     }
     if (!inv) throw lastErr || new Error('Could not allocate an invoice number');
 
+    /* Line items. Additive detail only: a missing table (sql/004_invoice_items.sql
+       not run yet) is logged and skipped, exactly like the PDF step below, so the
+       invoice is never lost and the app works before or after that migration.
+       The invariant: the line totals add up to list_price - discount_amount, with
+       the last line absorbing the rounding remainder so they add up exactly. */
+    inv._items = its;
+    try {
+      let left = c.discountAmount;
+      const rows = its.map((it, i) => {
+        const share = i === its.length - 1 ? MC.r2(left)
+          : MC.r2(listTotal > 0 ? c.discountAmount * it.listPrice / listTotal : 0);
+        left = MC.r2(left - share);
+        return { invoice_id: inv.id, line_no: i + 1, service: it.service, stylist: it.stylist,
+          list_price: it.listPrice, discount_amount: share, line_total: MC.r2(it.listPrice - share) };
+      });
+      if (rows.length) await MC.sb('invoice_items', 'POST', rows, '', 'return=minimal');
+    } catch (e) {
+      console.warn('invoice_items not written — run sql/004_invoice_items.sql:', e.message);
+      inv._itemsError = e.message;
+    }
+
     /* queue row: keep existing dashboards correct (service_value = what the customer pays for the service) */
-    const patch = { service: f.service, service_value: c.payable, list_price: c.list, discount_pct: c.discountPct, tip: c.tip || null,
+    const patch = { service: summary, service_value: c.payable, list_price: c.list, discount_pct: c.discountPct, tip: c.tip || null,
       payment_type: f.payment, invoice_id: inv.id, invoice_number: inv.invoice_number };
     await MC.sb('queue', 'PATCH', patch, 'id=eq.' + r.id, 'return=minimal');
     Object.assign(r, patch);
@@ -327,6 +422,18 @@
       s.onload = res; s.onerror = () => rej(new Error('Could not load the PDF library (offline?)'));
       document.head.appendChild(s);
     });
+  };
+  /* The services on an invoice, for the PDF and the on-screen invoice.
+     Fresh invoices carry them on _items; a re-opened one is read back. An invoice
+     issued before sql/004 (or with the table absent) falls back to its single
+     `service` column, so an old invoice still prints exactly as it used to. */
+  B.itemsFor = async function (inv) {
+    if (inv._items && inv._items.length) return inv._items.map(it => ({ service: it.service, stylist: it.stylist || null, list_price: it.listPrice != null ? it.listPrice : it.list_price }));
+    try {
+      const rows = await MC.sb('invoice_items', 'GET', null, 'invoice_id=eq.' + inv.id + '&select=line_no,service,stylist,list_price&order=line_no.asc&limit=50');
+      if (rows && rows.length) return rows;
+    } catch (e) { /* table not created yet — fall through to the single line */ }
+    return [{ service: inv.service || 'Service', stylist: inv.stylist || null, list_price: inv.list_price != null ? inv.list_price : inv.base_amount }];
   };
   B.buildPdf = async function (inv) {
     await B.loadJsPdf();
@@ -356,7 +463,12 @@
     y += 2; doc.line(L, y, R, y); y += 6;
     doc.setFont('helvetica', 'bold'); txt('Description', L, y); right('Amount (' + cur + ')', y); y += 6;
     doc.setFont('helvetica', 'normal');
-    txt(inv.service || 'Service', L, y); right(MC.r2(inv.list_price != null ? inv.list_price : inv.base_amount).toFixed(2), y); y += 4.5;
+    (await B.itemsFor(inv)).forEach(it => {
+      const price = MC.r2(it.list_price != null ? it.list_price : 0).toFixed(2);
+      const label = String(it.service || 'Service') + (it.stylist ? ' (' + it.stylist + ')' : '');
+      const wrapped = doc.splitTextToSize(label, 92);
+      wrapped.forEach((l, i) => { txt(l, L, y); if (i === 0) right(price, y); y += 4.5; });
+    });
     doc.setFontSize(8); doc.setTextColor(110);
     const sub = [inv.stylist, inv.stylist2].filter(Boolean).join(' & ');
     if (sub || (IN && inv.sac)) { txt((sub ? 'Stylist: ' + sub : '') + (IN && inv.sac ? (sub ? '   ' : '') + 'SAC: ' + inv.sac : ''), L, y); y += 4.5; }
