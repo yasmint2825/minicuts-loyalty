@@ -1,0 +1,11 @@
+# Test dependencies. CI installs them per run (see .github/workflows), and the
+# e2e suite resolves playwright and jspdf from here when they are present:
+#   npm install --no-save --no-package-lock playwright jspdf
+node_modules/
+package-lock.json
+
+# Screenshots the e2e suite can be asked to write (SHOT, SHOTS, SHOT2)
+*.png
+!doc/**/*.png
+
+.DS_Store
