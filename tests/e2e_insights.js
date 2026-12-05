@@ -1,12 +1,16 @@
 // Run: node tests/e2e_insights.js — new sidebar shell, Customers screen and Insights (practice-mode data, no Supabase)
-const { chromium } = require('playwright-core'); const path = require('path'); const fs = require('fs'); const ROOT = path.resolve(__dirname, '..'); const SHOTS = process.env.SHOTS || '';
+let chromium; try { ({ chromium } = require('playwright')); } catch (e) { ({ chromium } = require('playwright-core')); } const path = require('path'); const fs = require('fs'); const ROOT = path.resolve(__dirname, '..'); const SHOTS = process.env.SHOTS || '';
+// jspdf is stubbed into the page from disk: JSPDF=<path>, else from node_modules (npm i jspdf).
+function jspdfFile() { if (process.env.JSPDF) return process.env.JSPDF;
+  try { return require.resolve('jspdf/dist/jspdf.umd.min.js'); }
+  catch (e) { throw new Error('jspdf not found: set JSPDF=<path to jspdf.umd.min.js> or run `npm install jspdf`'); } }
 const MC_add = (s, n) => { const d = new Date(s + 'T12:00:00'); d.setDate(d.getDate() + n); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 (async () => {
-  const b = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium-1194/chrome-linux/chrome', args: ['--no-sandbox'] }); const pg = await b.newPage({ viewport: { width: 1360, height: 860 } });
+  const b = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME, args: ['--no-sandbox'] } : { args: ['--no-sandbox'] }); const pg = await b.newPage({ viewport: { width: 1360, height: 860 } });
   const errs = []; pg.on('pageerror', e => errs.push(e.message));
   await pg.route('**/*', route => { const u = route.request().url();
     if (/supabase\.co/.test(u)) return route.abort();
-    if (/cdnjs.*jspdf/.test(u)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(process.env.JSPDF) });
+    if (/cdnjs.*jspdf/.test(u)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(jspdfFile()) });
     if (u.startsWith('file:')) return route.continue(); return route.fulfill({ status: 200, contentType: 'text/plain', body: '' }); });
   const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process.exitCode = 1; };
   const shot = async n => { if (SHOTS) await pg.screenshot({ path: SHOTS + '/' + n + '.png' }); };

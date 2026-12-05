@@ -1,9 +1,13 @@
 // Run: node tests/e2e_edit_lock.js — History "Edit": an invoiced visit keeps its amount (tip and payment can change); without an invoice everything can be corrected
-const { chromium } = require('playwright-core'); const path = require('path'); const fs = require('fs'); const ROOT = path.resolve(__dirname, '..');
+let chromium; try { ({ chromium } = require('playwright')); } catch (e) { ({ chromium } = require('playwright-core')); } const path = require('path'); const fs = require('fs'); const ROOT = path.resolve(__dirname, '..');
+// jspdf is stubbed into the page from disk: JSPDF=<path>, else from node_modules (npm i jspdf).
+function jspdfFile() { if (process.env.JSPDF) return process.env.JSPDF;
+  try { return require.resolve('jspdf/dist/jspdf.umd.min.js'); }
+  catch (e) { throw new Error('jspdf not found: set JSPDF=<path to jspdf.umd.min.js> or run `npm install jspdf`'); } }
 (async () => {
-  const b = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium-1194/chrome-linux/chrome', args: ['--no-sandbox'] }); const pg = await b.newPage({ viewport: { width: 1280, height: 900 } });
+  const b = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME, args: ['--no-sandbox'] } : { args: ['--no-sandbox'] }); const pg = await b.newPage({ viewport: { width: 1280, height: 900 } });
   const errs = []; pg.on('pageerror', e => errs.push(e.message));
-  await pg.route('**/*', r => { const u = r.request().url(); if (/cdnjs.*jspdf/.test(u)) return r.fulfill({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(process.env.JSPDF) }); return u.startsWith('file:') ? r.continue() : r.fulfill({ status: 200, contentType: 'text/plain', body: '' }); });
+  await pg.route('**/*', r => { const u = r.request().url(); if (/cdnjs.*jspdf/.test(u)) return r.fulfill({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(jspdfFile()) }); return u.startsWith('file:') ? r.continue() : r.fulfill({ status: 200, contentType: 'text/plain', body: '' }); });
   const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process.exitCode = 1; };
   await pg.goto('file://' + ROOT + '/minicuts-staff.html?demo=1'); await pg.waitForTimeout(1200);
   // make a legacy-style done record WITHOUT an invoice, with revenue, so the old code would have allowed editing

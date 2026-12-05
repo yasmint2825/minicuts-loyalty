@@ -1,5 +1,5 @@
 // Run: node tests/e2e_kiosk.js  — customer check-in kiosk: profile completion gate + appointment link
-const { chromium } = require('playwright-core'); const path = require('path'); const ROOT = path.resolve(__dirname, '..');
+let chromium; try { ({ chromium } = require('playwright')); } catch (e) { ({ chromium } = require('playwright-core')); } const path = require('path'); const ROOT = path.resolve(__dirname, '..');
 const today = (() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
 const DB = { customers: [{ id: 'c1', name: 'Aisha', mobile: '971501234567', gender: null, dob: null, location: null, heard_via: null, stamps: 0, tc_accepted: false }, { id: 'c2', name: 'Omar', mobile: '971507654321', gender: 'boy', dob: '2019-01-01', location: 'Mirdif', heard_via: 'Google', stamps: 3, tc_accepted: true }],
   queue: [], appointments: [{ id: 'a1', customer_id: 'c1', appt_date: today, status: 'booked', stylist: 'George', start_time: '11:00:00' }] };
@@ -7,7 +7,7 @@ const like = () => true;
 const filt = (rows, qs) => { qs.forEach((v, k) => { if (['select', 'order', 'limit'].includes(k)) return; let m;
   if ((m = /^eq\.(.*)$/.exec(v))) rows = rows.filter(r => String(r[k]) === m[1]); else if ((m = /^in\.\((.*)\)$/.exec(v))) rows = rows.filter(r => m[1].split(',').includes(String(r[k]))); else if (/^is\.null$/.test(v)) rows = rows.filter(r => r[k] == null); }); return rows; };
 (async () => {
-  const b = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium-1194/chrome-linux/chrome', args: ['--no-sandbox'] }); const pg = await b.newPage({ viewport: { width: 900, height: 1000 } });
+  const b = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME, args: ['--no-sandbox'] } : { args: ['--no-sandbox'] }); const pg = await b.newPage({ viewport: { width: 900, height: 1000 } });
   const errs = []; pg.on('pageerror', e => errs.push(e.message));
   await pg.route('**/*', async route => {
     const u = new URL(route.request().url()), m = route.request().method();

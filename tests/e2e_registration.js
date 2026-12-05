@@ -1,6 +1,10 @@
 // Run: node tests/e2e.js   (needs playwright-core + jspdf resolvable via NODE_PATH)
-const { chromium } = require('playwright-core'); const fs = require('fs'); const path = require('path');
+let chromium; try { ({ chromium } = require('playwright')); } catch (e) { ({ chromium } = require('playwright-core')); } const fs = require('fs'); const path = require('path');
 const ROOT = path.resolve(__dirname, '..'); const today = (() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
+// jspdf is stubbed into the page from disk: JSPDF=<path>, else from node_modules (npm i jspdf).
+function jspdfFile() { if (process.env.JSPDF) return process.env.JSPDF;
+  try { return require.resolve('jspdf/dist/jspdf.umd.min.js'); }
+  catch (e) { throw new Error('jspdf not found: set JSPDF=<path to jspdf.umd.min.js> or run `npm install jspdf`'); } }
 const DB = {
   queue: [{ id: 'q1', customer_id: 'c1', customer_name: 'Aisha', mobile: '971501234567', service: 'Haircut', token_number: 1, checkin_date: today, checkin_time: new Date().toISOString(), status: 'done', service_value: 0, stylist: 'Lester' }],
   customers: [{ id: 'cFull', name: 'Omar', mobile: '971500000001', gender: 'Boy', dob: '2019-01-02', location: 'Mirdif', heard_via: 'Google', tc_accepted: true, stamps: 2 }, { id: 'cInaya', name: 'Inaya', mobile: '971529206260', gender: 'Girl', dob: null, location: null, heard_via: null, stamps: 0 }],
@@ -15,7 +19,7 @@ const filt = (rows, qs) => { qs.forEach((v, k) => { if (['select', 'order', 'lim
   if ((m = /^eq\.(.*)$/.exec(v))) rows = rows.filter(r => String(r[k]) === m[1]); else if ((m = /^in\.\((.*)\)$/.exec(v))) rows = rows.filter(r => m[1].split(',').includes(String(r[k])));
   else if ((m = /^gte\.(.*)$/.exec(v))) rows = rows.filter(r => String(r[k]) >= m[1]); else if ((m = /^lte\.(.*)$/.exec(v))) rows = rows.filter(r => String(r[k]) <= m[1]); }); return rows; };
 (async () => {
-  const b = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium-1194/chrome-linux/chrome', args: ['--no-sandbox'] }); const pg = await b.newPage({ viewport: { width: 1280, height: 900 } });
+  const b = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME, args: ['--no-sandbox'] } : { args: ['--no-sandbox'] }); const pg = await b.newPage({ viewport: { width: 1280, height: 900 } });
   const errs = []; pg.on('pageerror', e => errs.push(e.message)); pg.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errs.push(m.text()); });
   let waCall = null, pdfBytes = 0, zenOn = false, zenCall = null;
   await pg.route('**/*', async route => {
@@ -36,7 +40,7 @@ const filt = (rows, qs) => { qs.forEach((v, k) => { if (['select', 'order', 'lim
       if (m === 'PATCH') { const r = filt(rows, u.searchParams); r.forEach(x => Object.assign(x, body)); return j(r); }
       return j([]);
     }
-    if (/cdnjs.*jspdf/.test(u.href)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(process.env.JSPDF) });
+    if (/cdnjs.*jspdf/.test(u.href)) return route.fulfill({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(jspdfFile()) });
     if (u.protocol === 'file:' || u.hostname === 'local.test') return route.continue();
     return route.fulfill({ status: 200, contentType: 'text/plain', body: '' });
   });
