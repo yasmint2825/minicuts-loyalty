@@ -1225,7 +1225,7 @@ async function queueGivePrize(custId,name,stagePts,stageLabel){
 let _histData=[];
 /* new / returning per visit row, and which of the three the table is showing.
    Both are display-only: tapping a tile re-renders what is already loaded, it never refetches. */
-let _histKind={},_histFilter='all';
+let _histKind={},_histFilter='all',_histKindsOk=true;
 const HIST_FILTER_LABEL={new:'New customers',ret:'Returning',guest:'Guests'};
 /* Tapping the tile that is already on clears the filter, so one control does both ways. */
 function histSetFilter(k){_histFilter=(k===_histFilter||!HIST_FILTER_LABEL[k])?'all':k;renderHist();}
@@ -1309,8 +1309,10 @@ function histTiles(st,per){
   const days=Math.round((new Date(per.to+'T12:00:00')-new Date(per.from+'T12:00:00'))/864e5)+1;
   const kids=st.newKids+st.retKids,pct=n=>kids?Math.round(n/kids*100)+'%':'—';
   const tile=(n,l,sub,c)=>'<div style="background:#fff;border:1px solid var(--border);border-radius:12px;padding:10px 12px;min-width:0;"><div style="font:900 21px var(--fh);color:'+(c||'var(--bd)')+';line-height:1.1;">'+n+'</div><div style="font-size:10.5px;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-top:2px;">'+l+'</div>'+(sub?'<div style="font-size:11px;color:var(--muted);margin-top:2px;">'+sub+'</div>':'')+'</div>';
-  /* Tap a tile to show only those rows. The accent colour and the tile border say which one is on. */
+  /* Tap a tile to show only those rows. The accent colour and the tile border say which one is on.
+     With a stale mc-common.js there is nothing to filter on, so these go back to plain tiles. */
   const pick=(k,n,l,sub,c)=>{const on=_histFilter===k;
+    if(!_histKindsOk)return tile(n,l,sub,c);
     return '<div class="mc-pick" role="button" tabindex="0" data-histfilter="'+k+'" title="'+(on?'Showing only these — tap to show all':'Tap to show only these')+'"'
       +' onclick="histSetFilter(\''+k+'\')" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();histSetFilter(\''+k+'\');}"'
       +' style="background:'+(on?'#FFFBEB':'#fff')+';border:'+(on?'2px solid '+c:'1px solid var(--border)')+';border-radius:12px;padding:'+(on?'9px 11px':'10px 12px')+';min-width:0;cursor:pointer;">'
@@ -1346,7 +1348,12 @@ function renderHist(){
   const per=histPeriod();const date=per.single?per.from:per.from+' → '+per.to;const isToday=per.single&&per.from===today();
   const data=_histData;
   if(!data.length){const se=document.getElementById('hist-summary');if(se){se.style.display='block';se.innerHTML=histTiles(histStats([],per,{}),per);}body.innerHTML='<tr><td colspan="11" style="text-align:center;padding:40px;color:var(--muted);">No records for '+date+' 🐼</td></tr>';return;}
-  _histKind=(window.MC&&MC.visitKinds?MC.visitKinds(data,_custMap,per,isVoidedVisit):{byRow:{}}).byRow||{};
+  /* If the browser is still holding an old cached mc-common.js, MC.visitKinds is missing.
+     Say so loudly: with no kinds every child would quietly count as returning, and wrong
+     numbers that look plausible are worse than an error. */
+  _histKindsOk=!!(window.MC&&MC.visitKinds);
+  if(!_histKindsOk)console.warn('History: MC.visitKinds missing — mc-common.js is stale, new/returning is unavailable until a refresh.');
+  _histKind=_histKindsOk?(MC.visitKinds(data,_custMap,per,isVoidedVisit).byRow||{}):{};
   const hst=histStats(data,per,_histKind);
   const stamped=data.filter(r=>r.status==='done'&&!isVoidedVisit(r));
   const totalTips=stamped.filter(r=>r.tip>0).reduce((s,r)=>s+(Number(r.tip)||0),0);
@@ -1366,7 +1373,8 @@ function renderHist(){
   const vCredit=vis.filter(r=>r.payment_type==='Credit').reduce((s,r)=>s+(Number(r.service_value)||0)+(Number(r.tip)||0),0);
   const sumEl=document.getElementById('hist-summary');
   if(sumEl){sumEl.style.display='block';
-    sumEl.innerHTML=histTiles(hst,per)
+    sumEl.innerHTML=(_histKindsOk?'':'<div style="background:#FEF3C7;border:1.5px solid #F59E0B;color:#92400E;border-radius:10px;padding:9px 13px;margin-bottom:10px;font-size:12.5px;font-weight:700;">⚠️ This browser is running an old copy of the app, so new vs returning cannot be worked out — the New customers count below is not reliable. Press Ctrl+Shift+R (⌘⇧R on Mac) to refresh.</div>')
+      +histTiles(hst,per)
       +'<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:6px;">'
       +'<span style="font-size:13px;">📊 <strong>'+date+(isToday?' (Today)':'')+'</strong> · '+data.length+' check-ins · '+done+' served'+(hst.voided?' · '+hst.voided+' voided':'')+(hst.cancelled?' · '+hst.cancelled+' cancelled':'')+'</span>'
       +'</div>'
@@ -3048,7 +3056,7 @@ async function cpnDelete(id) {
 }
 
 </script>
-<script src="mc-common.js?v=20261015d"></script>
+<script src="mc-common.js?v=20261206a"></script>
 <script src="mc-area-search.js?v=20261202a"></script>
 <script src="mc-rbac.js?v=20261017a"></script>
 <script src="mc-billing.js?v=20261015d"></script>
