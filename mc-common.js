@@ -208,6 +208,56 @@
     if (val > 0) return { list: val, pct: 0, note: '' };
     return { list: Number(catalogPrice) || 0, pct: 0, note: '' };
   };
+  /* New vs returning, decided once per visit row, for a History period.
+   *
+   * A child is NEW in the period if their customer record was created inside it
+   * (customers.created_at, read as a Dubai date) — the same rule the acquisition
+   * report uses, so History and Reports agree.
+   *
+   * At ROW level only their FIRST visit in the period is the new one. The rest of
+   * that child's visits in the same period are already returning visits, which is
+   * why a 30-day range can show one "1st visit" row and two "Returning" rows for
+   * the same child. Counted this way, the New customers tile (distinct children)
+   * and the number of rows the New filter shows are always the same number.
+   *
+   * "First" prefers the earliest SERVED row (done, not voided), so a cancelled
+   * walk-in earlier in the day never steals the badge from the visit that
+   * actually happened. A child with no served row in the period still gets their
+   * earliest row marked, so no row is left unlabelled.
+   *
+   * isVoided is passed in because voiding lives in the host page's state.
+   * Returns { byRow: {rowId: 'new'|'ret'|'guest'}, firstRowOf: {custId: rowId} }. */
+  MC.visitKinds = function (rows, custMap, period, isVoided) {
+    rows = rows || [];
+    const from = period && period.from, to = period && period.to;
+    const voided = typeof isVoided === 'function' ? isVoided : () => false;
+    const dubaiYmd = iso => { const ms = new Date(iso).getTime(); return isNaN(ms) ? '' : new Date(ms + 4 * 3600e3).toISOString().slice(0, 10); };
+    const at = r => String(r.checkin_date || '') + 'T' + String(r.checkin_time || '');
+    const isNewChild = id => {
+      const c = custMap && custMap[id];
+      const cd = c && c.created_at ? dubaiYmd(c.created_at) : '';
+      /* no created_at means we cannot claim they are new — treat as returning */
+      return !!cd && (!from || cd >= from) && (!to || cd <= to);
+    };
+    const first = {};
+    rows.forEach(r => {
+      const id = r.customer_id;
+      if (!id || !isNewChild(id)) return;
+      const served = r.status === 'done' && !voided(r), cur = first[id];
+      if (!cur) { first[id] = { id: r.id, at: at(r), served }; return; }
+      if (served && !cur.served) { first[id] = { id: r.id, at: at(r), served }; return; }
+      if (served === cur.served && at(r) < cur.at) first[id] = { id: r.id, at: at(r), served };
+    });
+    const byRow = {}, firstRowOf = {};
+    Object.keys(first).forEach(id => { firstRowOf[id] = first[id].id; });
+    rows.forEach(r => {
+      if (!r.customer_id) { byRow[r.id] = 'guest'; return; }
+      byRow[r.id] = firstRowOf[r.customer_id] === r.id ? 'new' : 'ret';
+    });
+    return { byRow, firstRowOf };
+  };
+  MC.VISIT_KIND_LABEL = { new: '🌟 1st visit', ret: '🔁 Returning', guest: '👤 Guest' };
+
   /* Financial year label. India: Apr–Mar -> '2627'. UAE: calendar year -> '2026'. */
   MC.fyFor = function (ymd, country) {
     const y = +String(ymd).slice(0, 4), m = +String(ymd).slice(5, 7);

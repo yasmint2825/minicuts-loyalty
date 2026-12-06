@@ -98,6 +98,11 @@ select.fi{appearance:none;-webkit-appearance:none;background:#fff url("data:imag
 .tok-b.guest{background:linear-gradient(135deg,#6B7280,#9CA3AF);}
 .sp{display:inline-flex;align-items:center;padding:2px 6px;border-radius:99px;font-size:10px;font-weight:800;white-space:nowrap;}
 .sp-w{background:#FEF3C7;color:#92400E;}.sp-d{background:#DCFCE7;color:var(--ok);}.sp-c{background:#EEF6FF;color:var(--b);}.sp-g{background:#F3F4F6;color:var(--muted);}
+/* History: is this child new to us or coming back? */
+.mc-kind{display:inline-flex;align-items:center;padding:1px 7px;border-radius:99px;font-size:10px;font-weight:800;white-space:nowrap;}
+/* the three History tiles that filter the table — lift on hover so they read as tappable */
+.mc-pick{transition:box-shadow .12s ease,transform .12s ease;}
+.mc-pick:hover,.mc-pick:focus-visible{box-shadow:0 3px 10px rgba(0,0,0,.11);transform:translateY(-1px);outline:none;}
 
 /* ─── BUTTONS ─── */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:7px 12px;border-radius:var(--rs);font-family:var(--fh);font-weight:800;font-size:13px;cursor:pointer;border:none;transition:transform .12s;line-height:1;white-space:nowrap;}
@@ -1218,6 +1223,12 @@ async function queueGivePrize(custId,name,stagePts,stageLabel){
 
 // ══ HISTORY (date-browsable) ══
 let _histData=[];
+/* new / returning per visit row, and which of the three the table is showing.
+   Both are display-only: tapping a tile re-renders what is already loaded, it never refetches. */
+let _histKind={},_histFilter='all';
+const HIST_FILTER_LABEL={new:'New customers',ret:'Returning',guest:'Guests'};
+/* Tapping the tile that is already on clears the filter, so one control does both ways. */
+function histSetFilter(k){_histFilter=(k===_histFilter||!HIST_FILTER_LABEL[k])?'all':k;renderHist();}
 
 function histSetDate(d){const el=document.getElementById('hist-date');if(el)el.value=d;}
 function histGetDate(){return document.getElementById('hist-date')?.value||today();}
@@ -1251,7 +1262,6 @@ function histModeChange(){
   if(m==='custom'){const f=document.getElementById('hist-from'),e=document.getElementById('hist-to');if(f&&!f.value)f.value=histGetDate();if(e&&!e.value)e.value=histGetDate();}
   loadHist();
 }
-function dubaiYmd(iso){const ms=new Date(iso).getTime();return isNaN(ms)?'':new Date(ms+4*3600e3).toISOString().slice(0,10);}
 async function loadHist(){
   const per=histPeriod(),date=per.from;
   const label=per.single?per.from:per.from+' → '+per.to;
@@ -1279,15 +1289,16 @@ async function loadHist(){
 }
 /* High-level numbers for the period: visits, new / returning children, guests, revenue.
    New = the child was registered inside the period (customers.created_at, Dubai date); returning = registered earlier;
-   guest = no profile. Children are counted once however many visits they had. */
-function histStats(data,per){
+   guest = no profile. Children are counted once however many visits they had.
+   The per-row new/returning call comes from MC.visitKinds so the tiles, the row badges and
+   the row filter can never disagree — there is one rule, in one place. */
+function histStats(data,per,kinds){
+  const K=kinds||{};
   const done=data.filter(r=>r.status==='done'&&!isVoidedVisit(r));
   const newK=new Set(),retK=new Set();let guests=0,newV=0,retV=0;
   done.forEach(r=>{
     if(!r.customer_id){guests++;return;}
-    const c=_custMap[r.customer_id],cd=c&&c.created_at?dubaiYmd(c.created_at):'';
-    const isNew=cd&&cd>=per.from&&cd<=per.to;
-    if(isNew){newK.add(r.customer_id);newV++;}else{retK.add(r.customer_id);retV++;}
+    if(K[r.id]==='new'){newK.add(r.customer_id);newV++;}else{retK.add(r.customer_id);retV++;}
   });
   [...newK].forEach(id=>retK.delete(id));
   const rev=done.reduce((a,r)=>a+(Number(r.service_value)||0),0),tips=done.reduce((a,r)=>a+(Number(r.tip)||0),0);
@@ -1298,12 +1309,20 @@ function histTiles(st,per){
   const days=Math.round((new Date(per.to+'T12:00:00')-new Date(per.from+'T12:00:00'))/864e5)+1;
   const kids=st.newKids+st.retKids,pct=n=>kids?Math.round(n/kids*100)+'%':'—';
   const tile=(n,l,sub,c)=>'<div style="background:#fff;border:1px solid var(--border);border-radius:12px;padding:10px 12px;min-width:0;"><div style="font:900 21px var(--fh);color:'+(c||'var(--bd)')+';line-height:1.1;">'+n+'</div><div style="font-size:10.5px;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-top:2px;">'+l+'</div>'+(sub?'<div style="font-size:11px;color:var(--muted);margin-top:2px;">'+sub+'</div>':'')+'</div>';
+  /* Tap a tile to show only those rows. The accent colour and the tile border say which one is on. */
+  const pick=(k,n,l,sub,c)=>{const on=_histFilter===k;
+    return '<div class="mc-pick" role="button" tabindex="0" data-histfilter="'+k+'" title="'+(on?'Showing only these — tap to show all':'Tap to show only these')+'"'
+      +' onclick="histSetFilter(\''+k+'\')" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();histSetFilter(\''+k+'\');}"'
+      +' style="background:'+(on?'#FFFBEB':'#fff')+';border:'+(on?'2px solid '+c:'1px solid var(--border)')+';border-radius:12px;padding:'+(on?'9px 11px':'10px 12px')+';min-width:0;cursor:pointer;">'
+      +'<div style="font:900 21px var(--fh);color:'+c+';line-height:1.1;">'+n+'</div>'
+      +'<div style="font-size:10.5px;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-top:2px;">'+l+'</div>'
+      +'<div style="font-size:11px;color:'+(on?c:'var(--muted)')+';margin-top:2px;font-weight:'+(on?'800':'400')+';">'+(on?'✓ filtering':sub)+'</div></div>';};
   return '<div id="hist-tiles" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:10px;">'
     +tile(st.visits,'Visits served',days>1?(st.visits/days).toFixed(1)+' per day':(st.open?st.open+' still open':''))
     +tile(kids,'Children',kids?'new + returning':'')
-    +tile(st.newKids,'New customers',pct(st.newKids)+' of children','var(--kod)')
-    +tile(st.retKids,'Returning',pct(st.retKids)+' of children','#1565C0')
-    +tile(st.guests,'Guests','walk-ins without a profile','#64748B')
+    +pick('new',st.newKids,'New customers',pct(st.newKids)+' of children','var(--kod)')
+    +pick('ret',st.retKids,'Returning',pct(st.retKids)+' of children','#1565C0')
+    +pick('guest',st.guests,'Guests','walk-ins without a profile','#64748B')
     +tile('AED '+Math.round(st.rev),'Revenue',st.visits?'avg AED '+Math.round(st.rev/st.visits)+' / visit':'','var(--ok)')
     +tile('AED '+Math.round(st.tips),'Tips','','#16A34A')
     +((st.voided||st.cancelled)?tile((st.voided||0)+(st.cancelled||0),'Voided / cancelled',(st.voided?st.voided+' voided bill'+(st.voided>1?'s':''):'')+(st.voided&&st.cancelled?' · ':'')+(st.cancelled?st.cancelled+' cancelled':'')+' — not counted as served','#DC2626'):'')
@@ -1326,8 +1345,9 @@ function renderHist(){
   const body=document.getElementById('hist-body');if(!body)return;
   const per=histPeriod();const date=per.single?per.from:per.from+' → '+per.to;const isToday=per.single&&per.from===today();
   const data=_histData;
-  if(!data.length){const se=document.getElementById('hist-summary');if(se){se.style.display='block';se.innerHTML=histTiles(histStats([],per),per);}body.innerHTML='<tr><td colspan="11" style="text-align:center;padding:40px;color:var(--muted);">No records for '+date+' 🐼</td></tr>';return;}
-  const hst=histStats(data,per);
+  if(!data.length){const se=document.getElementById('hist-summary');if(se){se.style.display='block';se.innerHTML=histTiles(histStats([],per,{}),per);}body.innerHTML='<tr><td colspan="11" style="text-align:center;padding:40px;color:var(--muted);">No records for '+date+' 🐼</td></tr>';return;}
+  _histKind=(window.MC&&MC.visitKinds?MC.visitKinds(data,_custMap,per,isVoidedVisit):{byRow:{}}).byRow||{};
+  const hst=histStats(data,per,_histKind);
   const stamped=data.filter(r=>r.status==='done'&&!isVoidedVisit(r));
   const totalTips=stamped.filter(r=>r.tip>0).reduce((s,r)=>s+(Number(r.tip)||0),0);
   const totalRev=stamped.filter(r=>r.service_value>0).reduce((s,r)=>s+(Number(r.service_value)||0),0);
@@ -1336,6 +1356,14 @@ function renderHist(){
   const cashTip=stamped.filter(r=>r.payment_type==='Cash').reduce((s,r)=>s+(Number(r.tip)||0),0);
   const creditTip=stamped.filter(r=>r.payment_type==='Credit').reduce((s,r)=>s+(Number(r.tip)||0),0);
   const done=stamped.length;
+  /* Only the rows the filter asks for. The tiles and the money pills always describe the
+     WHOLE period — the cash-drawer numbers must not move because someone tapped a tile —
+     so the table's own Totals row is the one that follows the filter, and says so. */
+  const shown=_histFilter==='all'?data:data.filter(r=>_histKind[r.id]===_histFilter);
+  const vis=shown.filter(r=>r.status==='done'&&!isVoidedVisit(r));
+  const vRev=vis.reduce((s,r)=>s+(Number(r.service_value)||0),0),vTips=vis.reduce((s,r)=>s+(Number(r.tip)||0),0);
+  const vCash=vis.filter(r=>r.payment_type==='Cash').reduce((s,r)=>s+(Number(r.service_value)||0)+(Number(r.tip)||0),0);
+  const vCredit=vis.filter(r=>r.payment_type==='Credit').reduce((s,r)=>s+(Number(r.service_value)||0)+(Number(r.tip)||0),0);
   const sumEl=document.getElementById('hist-summary');
   if(sumEl){sumEl.style.display='block';
     sumEl.innerHTML=histTiles(hst,per)
@@ -1346,9 +1374,20 @@ function renderHist(){
       +'<span style="background:#E0F2FE;color:#0369A1;padding:5px 13px;border-radius:8px;font-size:12.5px;font-weight:700;">💰 Total: AED '+fmtAED(totalRev+totalTips)+'</span>'
       +(cashRev+cashTip>0?'<span style="background:#EFF6FF;color:#1D4ED8;padding:5px 13px;border-radius:8px;font-size:12.5px;font-weight:700;">💵 Cash: AED '+fmtAED(cashRev+cashTip)+'<span style="font-weight:400;font-size:11px;"> (rev '+fmtAED(cashRev)+' · tip '+fmtAED(cashTip)+')</span></span>':'')
       +(creditRev+creditTip>0?'<span style="background:#F0FDF4;color:#15803D;padding:5px 13px;border-radius:8px;font-size:12.5px;font-weight:700;">💳 Credit: AED '+fmtAED(creditRev+creditTip)+'<span style="font-weight:400;font-size:11px;"> (rev '+fmtAED(creditRev)+' · tip '+fmtAED(creditTip)+')</span></span>':'')
-      +'</div>';}
-  body.innerHTML=data.slice().reverse().map(r=>{
+      +'</div>'
+      +(_histFilter==='all'?'':'<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px;">'
+        +'<span style="background:#FFFBEB;border:1.5px solid var(--kod);color:var(--kod);padding:4px 12px;border-radius:99px;font-size:12.5px;font-weight:800;">'+HIST_FILTER_LABEL[_histFilter]+' only · '+shown.length+' row'+(shown.length===1?'':'s')+'</span>'
+        +'<button class="btn btn-ghost btn-sm" onclick="histSetFilter(\'all\')">✕ Show all '+data.length+'</button>'
+      +'</div>');}
+  if(!shown.length){body.innerHTML='<tr><td colspan="11" style="text-align:center;padding:40px;color:var(--muted);">No '+HIST_FILTER_LABEL[_histFilter].toLowerCase()+' in '+date+' — <a href="#" onclick="histSetFilter(\'all\');return false;" style="color:var(--b);font-weight:700;">show all '+data.length+'</a></td></tr>';mcLabelCells(body);return;}
+  body.innerHTML=shown.slice().reverse().map(r=>{
     const done=r.status==='done';const called=r.status==='called';const cancelled=r.status==='cancelled';const guest=r.is_guest;
+    const kind=_histKind[r.id]||(r.customer_id?'ret':'guest');
+    const kindBadge=kind==='new'
+      ?'<span class="mc-kind" style="background:var(--kodbg);color:var(--kod);">🌟 1st visit</span>'
+      :kind==='ret'
+      ?'<span class="mc-kind" style="background:#EEF6FF;color:#1565C0;">🔁 Returning</span>'
+      :'';
     const sp=isVoidedVisit(r)?'<span class="sp" style="background:#FEE2E2;color:#B91C1C;">🚫 Voided</span>':done?'<span class="sp sp-d">✅ Done</span>':called?'<span class="sp sp-c">📢 Called</span>':cancelled?'<span class="sp" style="background:#F3F4F6;color:var(--muted);">✕ Cancelled</span>':guest?'<span class="sp sp-g">👤 Guest</span>':'<span class="sp sp-w">⏳ Waiting</span>';
     const styStr=[r.stylist,r.stylist2].filter(Boolean).join(' & ');
     const hasMob=r.mobile&&!String(r.mobile).startsWith('GUEST')&&String(r.mobile).replace(/\D/g,'').length>4;
@@ -1360,10 +1399,11 @@ function renderHist(){
       :r.payment_type==='Credit'
       ?'<span style="background:#F0FDF4;color:#15803D;font-size:11px;font-weight:700;padding:3px 8px;border-radius:6px;">💳 Credit</span>'
       :'<span style="color:var(--muted);font-size:12px;">—</span>';
-    return'<tr class="'+(done?'done':called?'called':cancelled?'done':'')+'">'
+    return'<tr class="'+(done?'done':called?'called':cancelled?'done':'')+'"'+(kind==='new'?' style="box-shadow:inset 3px 0 0 var(--kod);"':'')+'>'
       +'<td><div class="tok-b '+(guest?'guest':'')+'">'+String(r.token_number).padStart(2,'0')+'</div></td>'
       +'<td>'
         +'<div style="font-weight:700;">'+(r.customer_name||'')+'</div>'
+        +(kindBadge?'<div style="margin-top:2px;">'+kindBadge+'</div>':'')
         +(hasMob?'<div style="font-size:11px;color:var(--muted);margin-top:1px;">📱 '+displayMob(r.mobile)+'</div>':guest?'<div style="font-size:11px;color:var(--muted);">👤 Guest</div>':'')
         +(guest ? buildSrcLocDirect(r.heard_via, r.location) : buildSrcLocLine(r.customer_id))
       +'</td>'
@@ -1382,14 +1422,14 @@ function renderHist(){
       +'</tr>';
   }).join('')
   +'<tr style="background:#F0FDF4;font-weight:900;border-top:2px solid #86EFAC;">'
-    +'<td colspan="4" style="padding:10px 14px;color:var(--ok);font-size:13px;">💰 Totals</td>'
-    +'<td style="padding:10px 14px;color:var(--b);font-size:14px;">AED '+fmtAED(totalRev)+'</td>'
-    +'<td style="padding:10px 14px;color:var(--ok);font-size:14px;">AED '+fmtAED(totalTips)+'</td>'
+    +'<td colspan="4" style="padding:10px 14px;color:var(--ok);font-size:13px;">💰 Totals'+(_histFilter==='all'?'':' <span style="font-weight:700;font-size:11.5px;color:var(--kod);">('+HIST_FILTER_LABEL[_histFilter].toLowerCase()+' only)</span>')+'</td>'
+    +'<td style="padding:10px 14px;color:var(--b);font-size:14px;">AED '+fmtAED(vRev)+'</td>'
+    +'<td style="padding:10px 14px;color:var(--ok);font-size:14px;">AED '+fmtAED(vTips)+'</td>'
     +'<td style="padding:8px 10px;font-size:12px;">'
-      +(cashRev+cashTip>0?'<div style="color:#1D4ED8;font-weight:700;">💵 AED '+fmtAED(cashRev+cashTip)+'</div>':'')
-      +(creditRev+creditTip>0?'<div style="color:#15803D;font-weight:700;">💳 AED '+fmtAED(creditRev+creditTip)+'</div>':'')
+      +(vCash>0?'<div style="color:#1D4ED8;font-weight:700;">💵 AED '+fmtAED(vCash)+'</div>':'')
+      +(vCredit>0?'<div style="color:#15803D;font-weight:700;">💳 AED '+fmtAED(vCredit)+'</div>':'')
     +'</td>'
-    +'<td colspan="3" style="padding:10px 14px;color:var(--muted);font-size:12px;">Combined: AED '+fmtAED(totalRev+totalTips)+'</td>'
+    +'<td colspan="3" style="padding:10px 14px;color:var(--muted);font-size:12px;">Combined: AED '+fmtAED(vRev+vTips)+'</td>'
   +'</tr>';
   mcLabelCells(body);
 }
