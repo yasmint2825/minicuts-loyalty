@@ -153,12 +153,36 @@ const filt = (rows, qs) => { qs.forEach((v, k) => { if (['select', 'order', 'lim
   ok((await rowIds()).length === 1, 'Guests shows the one walk-in (' + (await rowIds()).length + ')');
   ok(/Walk-in kid/.test(await pg.innerText('#hist-body')), 'and it is the walk-in');
 
-  step('9. Show all puts it back');
+  step('9. The page asks for the mc-common.js it was built against');
+  // The bug was not in the logic, it was in the loading: minicuts-staff.html pins each
+  // module with ?v=, and a new export in mc-common.js is invisible until that token moves.
+  const tag = await pg.evaluate(() => { const s = [...document.querySelectorAll('script[src*="mc-common.js"]')][0]; return s ? s.getAttribute('src') : ''; });
+  ok(/\?v=/.test(tag), 'mc-common.js is cache-busted (' + tag + ')');
+  ok(!/v=20261015d/.test(tag), 'and not on the token that predates MC.visitKinds');
+  ok(await pg.evaluate(() => typeof MC.visitKinds === 'function'), 'the loaded mc-common.js actually exports visitKinds');
+
+  step('9b. Show all puts it back');
   await pg.click('#hist-summary button:has-text("Show all")'); await pg.waitForTimeout(400);
   ok((await rowIds()).length === 5, 'back to five (' + (await rowIds()).length + ')');
   ok(!/filtering/.test(await pg.innerText('#hist-summary')), 'no filter chip left');
 
-  step('10. Browsing and filtering never writes');
+  step('10. A stale cached mc-common.js says so instead of reporting 0 new');
+  // This is how it broke in the salon: the page shipped with the version token on
+  // mc-common.js unchanged, so browsers kept the old file, MC.visitKinds was missing,
+  // and every child silently counted as returning — 0 new customers, which looked
+  // like a real number. Wrong numbers that look plausible are worse than an error.
+  await pg.evaluate(() => { window.__vk = MC.visitKinds; delete MC.visitKinds; renderHist(); }); await pg.waitForTimeout(300);
+  const warned = await pg.innerText('#hist-summary');
+  ok(/old copy of the app/i.test(warned), 'a warning banner explains the stale copy');
+  ok(/not reliable/i.test(warned), 'and says the New customers count cannot be trusted');
+  ok(/Ctrl\+Shift\+R/i.test(warned), 'and tells them how to fix it');
+  ok((await pg.$$('[data-histfilter]')).length === 0, 'the tiles are not offered as filters when there is nothing to filter on');
+  ok((await rowIds()).length === 5, 'the visits themselves still list normally (' + (await rowIds()).length + ')');
+  await pg.evaluate(() => { MC.visitKinds = window.__vk; renderHist(); }); await pg.waitForTimeout(300);
+  ok((await pg.$$('[data-histfilter]')).length === 3, 'and the filters come back once the real file loads');
+  ok(!/old copy of the app/i.test(await pg.innerText('#hist-summary')), 'the warning clears');
+
+  step('11. Browsing and filtering never writes');
   ok(writes.length === 0, 'no POST / PATCH / DELETE was issued (' + writes.length + ') ' + JSON.stringify(writes.slice(0, 4)));
   ok(errs.length === 0, 'no console or page errors ' + JSON.stringify(errs));
 
