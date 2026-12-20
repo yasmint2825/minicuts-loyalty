@@ -1786,11 +1786,24 @@ async function renderServicesSettings(){
   _svDraw(el);
 }
 
-function _svDraw(el){
-  if(!el)el=document.getElementById('mc-settings-services');
-  if(!el)return;
+// Only the rows are rebuilt while someone is typing. _svDraw rewrites
+// the whole card, and the search box lives INSIDE that card, so calling
+// it from oninput destroyed the very input being typed into: the
+// element holding focus stopped existing after one keystroke, the
+// phone keyboard closed, and the field appeared to jump away.
+function _svDrawRows(){
+  const box=document.getElementById('svc-rows');
+  if(!box){ _svDraw(); return; }           // card not built yet
+  box.innerHTML=_svRowsHtml();
+}
+
+function _svRowsHtml(){
   const q=((document.getElementById('svc-q')||{}).value||'').toLowerCase();
-  const flt=_svAll.filter(s=>!q||svEsc(s.name||'').toLowerCase().includes(q)||(s.cat||'').toLowerCase().includes(q));
+  // Matched against the RAW name, not svEsc(name). Escaping first turned
+  // "Princess Sparkling Cut & Wash" into "...cut &amp; wash", so typing
+  // "cut & w" found nothing while "amp" found all seven services with an
+  // ampersand in the name.
+  const flt=_svAll.filter(s=>!q||String(s.name||'').toLowerCase().includes(q)||String(s.cat||'').toLowerCase().includes(q));
   const cats=[...new Set(flt.map(s=>s.cat||'General'))].sort();
   let rows='';
   for(const cat of cats){
@@ -1813,13 +1826,20 @@ function _svDraw(el){
     rows+='</div>';
   }
   if(!flt.length)rows='<p style="text-align:center;padding:18px;font-size:13px;color:var(--muted);">'+(q?'No services match that search.':'No services yet — tap ＋ Add Service to create one.')+'</p>';
+  return rows;
+}
+
+function _svDraw(el){
+  if(!el)el=document.getElementById('mc-settings-services');
+  if(!el)return;
+  const q=((document.getElementById('svc-q')||{}).value||'').toLowerCase();
   el.innerHTML='<div class="card">'
     +'<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:14px;">'
     +'<span class="card-title" style="margin:0;">✂️ Service Catalog</span>'
     +'<button class="btn btn-sm btn-b" onclick="_svEdit(0)">＋ Add Service</button>'
     +'</div>'
-    +'<div class="fg" style="margin-bottom:12px;"><input class="fi" id="svc-q" placeholder="🔍 Search by name or category…" oninput="_svDraw()" value="'+svEsc(q)+'"></div>'
-    +'<div id="svc-rows">'+rows+'</div>'
+    +'<div class="fg" style="margin-bottom:12px;"><input class="fi" id="svc-q" placeholder="🔍 Search by name or category…" oninput="_svDrawRows()" value="'+svEsc(q)+'"></div>'
+    +'<div id="svc-rows">'+_svRowsHtml()+'</div>'
     +'<p style="font-size:11px;color:var(--muted);margin-top:10px;">'+_svAll.length+' service'+(_svAll.length===1?'':'s')+' total · Active services appear at checkout</p>'
     +'</div>';
 }
