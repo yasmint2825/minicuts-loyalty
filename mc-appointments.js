@@ -409,6 +409,105 @@
   };
 
   /* ── manage one appointment ───────────────────────────────────────────── */
+  /* Move a booked appointment to another time or stylist, same day.
+   *
+   * Deliberately NOT a general edit. The child, the service and the day
+   * stay as they are: changing the service changes the duration, which
+   * changes which slots fit, and changing the day means re-checking a
+   * different day's grid. Those are re-bookings, and the Cancel button
+   * plus New Appointment already does them honestly. This covers the two
+   * things that actually come up at the counter - "can we make it 4pm?"
+   * and "George is off today, give it to Lester."
+   *
+   * THE ONE THING THIS MUST NOT GET WRONG
+   *
+   * The appointment being moved is removed from the day's list before the
+   * free slots are worked out. Leave it in and it blocks its own time: the
+   * slot the child currently holds shows as taken, 4:00 cannot be
+   * re-picked after a mis-tap, and the half-hour it occupies is hidden
+   * from the stylist it is being moved to. The database reschedule does
+   * the same thing (`x.id <> a.id` in mw_reschedule_appointment), and for
+   * the same reason.
+   *
+   * duration_min is stored WITH the buffer already added (see openNew), so
+   * it is passed straight through rather than having the buffer added
+   * again - doing that would silently lengthen every moved appointment.
+   */
+  A.openMove = function (id) {
+    const S = A.state;
+    const a = S.appts.find(x => String(x.id) === String(id));
+    if (!a) return;
+    const was = a.start_time.slice(0, 5) + ' · ' + a.stylist;
+
+    const ov = MC.modal(
+      '<div style="font-family:var(--fh);font-size:18px;font-weight:800;color:var(--bd);">Change appointment</div>' +
+      '<div style="font-size:13px;color:var(--muted);margin:3px 0 12px;">' + MC.esc(a.customer_name) + ' · ' + MC.esc(a.service) +
+      '<br>' + MC.fmtDate(a.appt_date) + ' — currently ' + MC.esc(was) + '</div>' +
+      '<div style="display:grid;gap:11px;">' +
+      '<div>' + MC.lbl('Stylist') + '<select id="mv-sty" class="fi"><option value="">Any available</option>' +
+        S.staff.map(s => '<option' + (s.name === a.stylist ? ' selected' : '') + '>' + MC.esc(s.name) + '</option>').join('') + '</select></div>' +
+      '<div>' + MC.lbl('Time') + '<div id="mv-slots" style="display:flex;flex-wrap:wrap;gap:6px;max-height:170px;overflow:auto;">' +
+        '<span style="color:var(--muted);font-size:13px;">Loading…</span></div></div></div>' +
+      '<div id="mv-msg" style="display:none;margin-top:10px;padding:8px 12px;border-radius:8px;font-size:12.5px;font-weight:700;background:#FEE2E2;color:#DC2626;"></div>' +
+      '<div style="display:flex;gap:9px;margin-top:14px;">' +
+      '<button class="btn btn-ghost" id="mv-cancel" style="padding:10px 16px;">Back</button>' +
+      '<button class="btn btn-y" id="mv-save" style="flex:1;padding:12px;font-size:15px;">Save change</button></div>', { width: 420 });
+
+    const $ = x => ov.querySelector('#' + x);
+    const fail = m => { const e = $('mv-msg'); e.style.display = 'block'; e.textContent = m; };
+    let pick = a.start_time.slice(0, 5), cache = [], reqId = 0;
+
+    const paint = () => $('mv-slots').querySelectorAll('button').forEach(b => {
+      const on = b.dataset.t === pick;
+      b.classList.toggle('btn-y', on); b.classList.toggle('btn-ghost', !on);
+    });
+
+    const refresh = async () => {
+      const my = ++reqId;
+      const day = await MC.sb('appointments', 'GET', null, 'appt_date=eq.' + a.appt_date + '&limit=500').catch(() => []);
+      if (my !== reqId || !ov.isConnected) return;        // a newer stylist choice is already running
+      const others = day.filter(x => String(x.id) !== String(a.id));   // never let it block its own slot
+      const isToday = a.appt_date === MC.today(), now = new Date();
+      cache = A.slots({ date: a.appt_date, durationMin: a.duration_min, cfg: S.cfg, stylists: S.staff,
+        leaves: S.leaves, roster: S.roster, appts: others, only: $('mv-sty').value || null,
+        nowMin: isToday ? now.getHours() * 60 + now.getMinutes() : null });
+      if (pick && !cache.find(c => c.start === pick)) pick = null;
+      $('mv-slots').innerHTML = cache.length
+        ? cache.map(c => '<button type="button" class="btn btn-sm ' + (c.start === pick ? 'btn-y' : 'btn-ghost') + '" data-t="' + c.start + '">' + c.start + '</button>').join('')
+        : '<span style="color:var(--muted);font-size:13px;">No free slots that day for this stylist.</span>';
+      $('mv-slots').querySelectorAll('button').forEach(b => b.onclick = () => { pick = b.dataset.t; paint(); });
+    };
+
+    $('mv-sty').addEventListener('change', refresh);
+    $('mv-cancel').onclick = () => { ov.close(); A.openAppt(id); };
+    refresh();
+
+    $('mv-save').onclick = async () => {
+      const sty = $('mv-sty').value || (cache.find(c => c.start === pick) || {}).stylist || a.stylist;
+      if (!pick) return fail('Pick a time first.');
+      if (pick === a.start_time.slice(0, 5) && sty === a.stylist) { ov.close(); return; }   // nothing changed
+      const btn = $('mv-save'); btn.disabled = true; btn.textContent = 'Saving…';
+      try {
+        /* Re-read immediately before writing: the slot list may be a minute
+         * old and the kiosk or the WhatsApp agent books into the same grid. */
+        const fresh = await MC.sb('appointments', 'GET', null,
+          'appt_date=eq.' + a.appt_date + '&stylist=eq.' + encodeURIComponent(sty) + '&status=in.(booked,arrived)&limit=200');
+        const s0 = MC.toMin(pick);
+        const busy = fresh.filter(x => String(x.id) !== String(a.id))
+                          .map(x => [MC.toMin(x.start_time), MC.toMin(x.end_time)]);
+        if (A.overlaps(busy, s0, s0 + a.duration_min)) throw new Error('Someone just took that slot — pick another.');
+        await MC.sb('appointments', 'PATCH', {
+          stylist: sty, start_time: pick, end_time: MC.fromMin(s0 + a.duration_min),
+          notes: String((a.notes || '') + ' [Moved in salon from ' + was + ']').trim(),
+          updated_at: new Date().toISOString()
+        }, 'id=eq.' + a.id, 'return=minimal');
+        ov.close(); toast('Appointment moved'); await A.go(a.appt_date);
+      } catch (e) {
+        btn.disabled = false; btn.textContent = 'Save change'; fail(e.message || String(e));
+      }
+    };
+  };
+
   A.openAppt = function (id) {
     const a = A.state.appts.find(x => x.id === id); if (!a) return;
     const ov = MC.modal(
@@ -416,11 +515,13 @@
       '<div style="font-size:13px;color:var(--muted);margin:3px 0 12px;">' + MC.esc(a.service) + ' · ' + MC.esc(a.stylist) + '<br>' + MC.fmtDate(a.appt_date) + ' ' + a.start_time.slice(0, 5) + '–' + a.end_time.slice(0, 5) + ' · ' + MC.esc(a.mobile || '') + (a.notes ? '<br>📝 ' + MC.esc(a.notes) : '') + '</div>' +
       '<div style="display:grid;gap:8px;">' +
       (a.status === 'booked' ? '<button class="btn btn-g btn-full" id="mp-in" style="padding:12px;">✅ Customer arrived — add to queue</button>' : '') +
+      (a.status === 'booked' ? '<button class="btn btn-ghost btn-full" id="mp-mv">✏️ Change time or stylist</button>' : '') +
       (a.status === 'booked' ? '<div style="display:flex;gap:8px;"><button class="btn btn-ghost" id="mp-ns" style="flex:1;">No-show</button><button class="btn btn-ghost" id="mp-cx" style="flex:1;color:var(--err);">Cancel</button></div>' : '') +
       '<button class="btn btn-ghost" id="mp-close">Close</button></div>', { width: 380 });
     const set = async (patch, okMsg) => { try { await MC.sb('appointments', 'PATCH', Object.assign({ updated_at: new Date().toISOString() }, patch), 'id=eq.' + id, 'return=minimal'); ov.close(); toast(okMsg); A.go(A.state.date); } catch (e) { toast(e.message, 'err'); } };
     const $ = x => ov.querySelector('#' + x);
     $('mp-close').onclick = () => ov.close();
+    if ($('mp-mv')) $('mp-mv').onclick = () => { ov.close(); A.openMove(id); };
     if ($('mp-ns')) $('mp-ns').onclick = () => set({ status: 'no_show' }, 'Marked no-show');
     if ($('mp-cx')) $('mp-cx').onclick = () => set({ status: 'cancelled' }, 'Appointment cancelled');
     /* show what is still missing on the profile before the customer arrives, with a button to take it now */
